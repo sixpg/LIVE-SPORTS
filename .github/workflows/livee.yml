@@ -1,0 +1,126 @@
+name: Generate Live Events M3U Playlist
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-playlist:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch JSON and Generate M3U
+        env:
+          JSON_URL: ${{ secrets.JSON_URL }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import re
+          import sys
+          import urllib.request
+
+          JSON_URL = os.environ.get("JSON_URL", "").strip()
+          if not JSON_URL:
+              print("Error: JSON_URL secret is not set.", file=sys.stderr)
+              sys.exit(1)
+
+          OUTPUT_FILE = "playlist.m3u"
+
+          req = urllib.request.Request(
+              JSON_URL,
+              headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          lines = ["#EXTM3U"]
+
+          for match in data.get("matches", []):
+              group_title = (match.get("title") or "Live Events").strip()
+              streams = match.get("streams") or []
+
+              for stream in streams:
+                  channel_name = (stream.get("name") or "Stream").strip()
+                  raw_url = (stream.get("url") or "").strip()
+                  drm_key = stream.get("key")
+
+                  raw_url = raw_url.replace("\\/", "/")
+
+                  if not raw_url.startswith(("http://", "https://")):
+                      continue
+
+                  parts = raw_url.split("|")
+                  base_url = parts[0].strip()
+
+                  if base_url.endswith("?"):
+                      base_url = base_url[:-1]
+
+                  headers = {}
+                  for part in parts[1:]:
+                      part = part.strip()
+                      if not part:
+                          continue
+                      sub_parts = re.split(r'&(?=(?:[^"]*"[^"]*")*[^"]*$)', part)
+                      for sub in sub_parts:
+                          if "=" in sub:
+                              k, v = sub.split("=", 1)
+                              headers[k.strip().lower()] = v.strip()
+
+                  lines.append(f'#EXTINF:-1 player-buffer="5" group-title="{group_title}",{channel_name}')
+
+                  if drm_key:
+                      lines.append("#KODIPROP:inputstream.adaptive.license_type=clearkey")
+                      lines.append(f"#KODIPROP:inputstream.adaptive.license_key={drm_key}")
+
+                  origin = headers.get("origin")
+                  referer = headers.get("referer") or headers.get("referrer")
+                  user_agent = headers.get("user-agent")
+
+                  if origin:
+                      lines.append(f"#KODIPROP:inputstream.adaptive.stream_headers=origin={origin}")
+                  if referer:
+                      lines.append(f"#KODIPROP:inputstream.adaptive.stream_headers=referer={referer}")
+                  if user_agent:
+                      lines.append(f"#KODIPROP:inputstream.adaptive.stream_headers=user-agent={user_agent}")
+
+                  for h_key, h_val in headers.items():
+                      if h_key not in ("origin", "referer", "referrer", "user-agent"):
+                          lines.append(f"#KODIPROP:inputstream.adaptive.stream_headers={h_key}={h_val}")
+
+                  if origin:
+                      lines.append(f"#EXTVLCOPT:http-origin={origin}")
+                  if referer:
+                      lines.append(f"#EXTVLCOPT:http-referrer={referer}")
+
+                  lines.append(base_url)
+
+          with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+
+          print(f"Successfully generated {OUTPUT_FILE} with {len(lines)} lines.")
+          EOF
+
+      - name: Commit and push updated playlist
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add playlist.m3u
+          if git diff --staged --quiet; then
+            echo "No changes to playlist.m3u"
+          else
+            git commit -m "Update live events playlist"
+            git push
+          fi
