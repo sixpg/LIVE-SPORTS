@@ -37,7 +37,7 @@ jobs:
               print("Error: JSON_URL secret is not set.", file=sys.stderr)
               sys.exit(1)
 
-          OUTPUT_FILE = ""
+          OUTPUT_FILE = os.environ.get("OUTPUT_FILE", "").strip() or "events.m3u"
 
           req = urllib.request.Request(
               JSON_URL,
